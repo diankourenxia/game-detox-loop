@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""极简单元测试：验证干等托管、卡住跳过、开关防抖和流水账日志。"""
+"""单元测试：验证护栏、离线回放、流式循环、接入样板、日志诊断与 100 局基准回归。"""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from adapter_template import MyExecutor, MyObserver, my_rules
 from benchmark import run_benchmark
 from demo_mock import DemoMockExecutor, build_sample_frames
+from diagnose import format_report, load_journal, summarize_journal
 from guards import StuckGuard, ToggleGuard
 from runner import AutoLoopRunner
 
@@ -52,9 +54,34 @@ class TestAutoLoopSkeleton(unittest.TestCase):
             self.assertEqual(rows[5]["action"], "do_target")
             self.assertIn("单帧开关抖动已拦截", str(rows[5]["guard"]))
 
-            # 流水账文件正常落盘
-            lines = [json.loads(line) for line in jpath.read_text(encoding="utf-8").splitlines()]
-            self.assertEqual(len(lines), 8)
+            # 流水账文件正常逐行落盘，诊断器可提取关键故障统计
+            loaded = load_journal(jpath)
+            self.assertEqual(len(loaded), 8)
+            stats = summarize_journal(loaded)
+            self.assertEqual(stats["fail_count"], 2)
+            self.assertEqual(stats["stuck_skips"], 1)
+            self.assertEqual(stats["toggle_blocks"], 1)
+            report = format_report(loaded)
+            self.assertIn("cleanup:extra", report)
+            self.assertIn("单帧开关抖动已拦截", report)
+
+    def test_run_loop_streaming_and_adapter_template_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jpath = Path(tmp) / "stream.jsonl"
+            observer = MyObserver(total_items=3)
+            executor = MyExecutor(observer, dry_run=True)
+            runner = AutoLoopRunner(executor, policy=my_rules, journal_path=jpath)
+            flushed_counts: list[int] = []
+
+            def check_flushed(_row: dict[str, object]) -> None:
+                flushed_counts.append(len(jpath.read_text(encoding="utf-8").splitlines()))
+
+            rows = runner.run_loop(observer, max_ticks=10, on_step=check_flushed)
+            # 1 次 start + 3 次 process_item -> 第 5 轮 observe 返回 None 正常退出
+            self.assertEqual(len(rows), 4)
+            self.assertEqual(flushed_counts, [1, 2, 3, 4])
+            parsed = [json.loads(line) for line in jpath.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual([r["action"] for r in parsed], ["start", "process_item", "process_item", "process_item"])
 
     def test_benchmark_guarded_outperforms_naive(self) -> None:
         naive, guarded = run_benchmark(episodes=100, seed=42, max_ticks=30)
