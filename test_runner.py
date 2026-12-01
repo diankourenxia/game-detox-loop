@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from benchmark import run_benchmark
 from demo_mock import DemoMockExecutor, build_sample_frames
 from guards import StuckGuard, ToggleGuard
 from runner import AutoLoopRunner
@@ -54,6 +55,16 @@ class TestAutoLoopSkeleton(unittest.TestCase):
             # 流水账文件正常落盘
             lines = [json.loads(line) for line in jpath.read_text(encoding="utf-8").splitlines()]
             self.assertEqual(len(lines), 8)
+
+    def test_benchmark_guarded_outperforms_naive(self) -> None:
+        naive, guarded = run_benchmark(episodes=100, seed=42, max_ticks=30)
+        self.assertEqual(guarded.completed, 100)
+        self.assertEqual(guarded.timed_out, 0)
+        self.assertEqual(guarded.mis_toggles, 0)
+        self.assertGreater(guarded.completed, naive.completed)
+        self.assertLess(guarded.failed_clicks, naive.failed_clicks)
+        self.assertGreater(naive.mis_toggles, 0)
+        self.assertLess(guarded.total_ticks, naive.total_ticks)
 
 
 if __name__ == "__main__":
